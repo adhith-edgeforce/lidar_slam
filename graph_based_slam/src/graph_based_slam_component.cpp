@@ -152,6 +152,7 @@ void GraphBasedSlamComponent::searchLoop()
   lidarslam_msgs::msg::MapArray map_array_msg = map_array_msg_;
   std::lock_guard<std::mutex> lock(mtx_);
   int num_submaps = map_array_msg.submaps.size();
+  if (num_submaps == 0) {return;}  // submaps[num_submaps - 1] below
 
   if(debug_flag_)
   {
@@ -204,7 +205,11 @@ void GraphBasedSlamComponent::searchLoop()
   if (is_candidate) {
     pcl::PointCloud<pcl::PointXYZI>::Ptr submap_clouds_ptr(new pcl::PointCloud<pcl::PointXYZI>);
     for (int j = 0; j <= 2 * search_submap_num_; ++j) {
+      // Bound both sides: near the start of a run there may be fewer than
+      // search_submap_num_ submaps after id_min (reading past the end copies a
+      // garbage SubMap -> std::bad_alloc / std::length_error crash).
       if (id_min + j - search_submap_num_ < 0) {continue;}
+      if (id_min + j - search_submap_num_ >= num_submaps) {break;}
       auto near_submap = map_array_msg.submaps[id_min + j - search_submap_num_];
       pcl::PointCloud<pcl::PointXYZI>::Ptr submap_cloud_ptr(new pcl::PointCloud<pcl::PointXYZI>);
       pcl::fromROSMsg(near_submap.cloud, *submap_cloud_ptr);

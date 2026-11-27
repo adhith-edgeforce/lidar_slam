@@ -142,6 +142,9 @@ private:
     bool use_min_max_filter_ {false};
     double scan_min_range_ {0.1};
     double scan_max_range_ {100.0};
+    bool use_height_filter_ {false};
+    double min_height_ {-100.0};
+    double max_height_ {100.0};
     double map_publish_period_;
     int num_targeted_cloud_;
 

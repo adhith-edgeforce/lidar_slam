@@ -42,6 +42,12 @@ ScanMatcherComponent::ScanMatcherComponent(const rclcpp::NodeOptions & options)
   get_parameter("scan_min_range", scan_min_range_);
   declare_parameter("scan_max_range", 100.0);
   get_parameter("scan_max_range", scan_max_range_);
+  declare_parameter("use_height_filter", false);
+  get_parameter("use_height_filter", use_height_filter_);
+  declare_parameter("min_height", -100.0);
+  get_parameter("min_height", min_height_);
+  declare_parameter("max_height", 100.0);
+  get_parameter("max_height", max_height_);
   declare_parameter("scan_period", 0.1);
   get_parameter("scan_period", scan_period_);
   declare_parameter("map_publish_period", 15.0);
@@ -89,6 +95,9 @@ ScanMatcherComponent::ScanMatcherComponent(const rclcpp::NodeOptions & options)
   std::cout << "use_min_max_filter:" << std::boolalpha << use_min_max_filter_ << std::endl;
   std::cout << "scan_min_range[m]:" << scan_min_range_ << std::endl;
   std::cout << "scan_max_range[m]:" << scan_max_range_ << std::endl;
+  std::cout << "use_height_filter:" << std::boolalpha << use_height_filter_ << std::endl;
+  std::cout << "min_height[m]:" << min_height_ << std::endl;
+  std::cout << "max_height[m]:" << max_height_ << std::endl;
   std::cout << "set_initial_pose:" << std::boolalpha << set_initial_pose_ << std::endl;
   std::cout << "publish_tf:" << std::boolalpha << publish_tf_ << std::endl;
   std::cout << "use_odom:" << std::boolalpha << use_odom_ << std::endl;
@@ -207,6 +216,20 @@ void ScanMatcherComponent::initializePubSub()
           tmp_ptr = tmp_ptr2;
         }
 
+        // Height filter in robot_frame_id (e.g. drop floor returns). Floor
+        // points form rings that move with the robot and bias NDT towards
+        // "no motion" where walls give little constraint.
+        if (use_height_filter_) {
+          pcl::PointCloud<pcl::PointXYZI>::Ptr tmp_ptr2(new pcl::PointCloud<pcl::PointXYZI>());
+          tmp_ptr2->points.reserve(tmp_ptr->points.size());
+          for (const auto & p : tmp_ptr->points) {
+            if (min_height_ < p.z && p.z < max_height_) {tmp_ptr2->points.push_back(p);}
+          }
+          tmp_ptr2->width = tmp_ptr2->points.size();
+          tmp_ptr2->height = 1;
+          tmp_ptr = tmp_ptr2;
+        }
+
 
         if (!initial_cloud_received_) {
           RCLCPP_INFO(get_logger(), "create a first map");
@@ -320,20 +343,25 @@ void ScanMatcherComponent::receiveCloud(
   Eigen::Matrix4f sim_trans = getTransformation(corrent_pose_stamped_.pose);
 
   if (use_odom_) {
-    geometry_msgs::msg::TransformStamped odom_trans;
+    // The cloud usually arrives a few ms before odom for the same stamp, so
+    // wait briefly for it. On failure, skip the odom prior for this scan and
+    // keep previous_odom_mat_: continuing with a default (identity) transform
+    // would make the guess jump back by the whole odom offset.
     try {
-      odom_trans = tfbuffer_.lookupTransform(
-        odom_frame_id_, robot_frame_id_, tf2_ros::fromMsg(
-          stamp));
+      const geometry_msgs::msg::TransformStamped odom_trans = tfbuffer_.lookupTransform(
+        odom_frame_id_, robot_frame_id_, tf2_ros::fromMsg(stamp),
+        tf2::durationFromSec(0.1));
+      Eigen::Affine3d odom_affine = tf2::transformToEigen(odom_trans);
+      Eigen::Matrix4f odom_mat = odom_affine.matrix().cast<float>();
+      if (previous_odom_mat_ != Eigen::Matrix4f::Identity()) {
+        sim_trans = sim_trans * previous_odom_mat_.inverse() * odom_mat;
+      }
+      previous_odom_mat_ = odom_mat;
     } catch (tf2::TransformException & e) {
-      RCLCPP_ERROR(this->get_logger(), "%s", e.what());
+      RCLCPP_WARN_THROTTLE(
+        this->get_logger(), *this->get_clock(), 2000,
+        "odom prior skipped for this scan: %s", e.what());
     }
-    Eigen::Affine3d odom_affine = tf2::transformToEigen(odom_trans);
-    Eigen::Matrix4f odom_mat = odom_affine.matrix().cast<float>();
-    if (previous_odom_mat_ != Eigen::Matrix4f::Identity()) {
-      sim_trans = sim_trans * previous_odom_mat_.inverse() * odom_mat;
-    }
-    previous_odom_mat_ = odom_mat;
   }
 
   pcl::PointCloud<pcl::PointXYZI>::Ptr output_cloud(new pcl::PointCloud<pcl::PointXYZI>);
